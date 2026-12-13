@@ -77,6 +77,7 @@ import dev.monts.gaca.util.relativeTime
 fun ChatHomeScreen(
     viewModel: ChatHomeViewModel,
     onOpenThread: (String) -> Unit,
+    onOpenVoiceThread: (String) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -87,7 +88,7 @@ fun ChatHomeScreen(
     }
     LaunchedEffect(state.createdSessionId) {
         state.createdSessionId?.let {
-            onOpenThread(it)
+            if (state.createdForVoice) onOpenVoiceThread(it) else onOpenThread(it)
             viewModel.consumeCreatedSession()
         }
     }
@@ -119,6 +120,7 @@ fun ChatHomeScreen(
             onRemovePhoto = viewModel::removePhoto,
             onSend = viewModel::send,
             skills = state.skills,
+            onMic = viewModel::startVoiceChat,
         )
     }
 }

@@ -38,6 +38,8 @@ data class ChatHomeUiState(
     val skills: List<Skill> = emptyList(),
     /** One-shot: set once the first message is sent, so the screen can push into the thread. */
     val createdSessionId: String? = null,
+    /** With [createdSessionId]: the thread opens in voice mode (the mic was tapped, nothing was typed). */
+    val createdForVoice: Boolean = false,
 ) {
     val picked: CrewMember? get() = crew.firstOrNull { it.name == selectedCrew } ?: crew.firstOrNull { it.isDefault } ?: crew.firstOrNull()
 }
@@ -140,9 +142,25 @@ class ChatHomeViewModel(
         }
     }
 
+    /** The mic on an empty box: start the chat with the picked crew member and open it in voice mode. */
+    fun startVoiceChat() {
+        val before = _uiState.value
+        val member = before.picked ?: return
+        if (before.sending) return
+        _uiState.update { it.copy(sending = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val session = sessionsRepository.createSession(crew = member.name)
+                _uiState.update { it.copy(sending = false, createdSessionId = session.id, createdForVoice = true) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(sending = false, error = e.friendlyMessage()) }
+            }
+        }
+    }
+
     /** Called right after the screen acts on [ChatHomeUiState.createdSessionId] (see ChatListViewModel's note). */
     fun consumeCreatedSession() {
-        _uiState.update { it.copy(createdSessionId = null) }
+        _uiState.update { it.copy(createdSessionId = null, createdForVoice = false) }
         refresh()
     }
 }
