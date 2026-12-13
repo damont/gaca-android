@@ -72,7 +72,7 @@ class VoiceControllerTest {
     /** Say [text], wait out the pause and the grace period: the message is sent. */
     private fun sayAndSend(text: String) {
         listener.hear(text)
-        clock.advance(1500)
+        clock.advance(2500)
         clock.advance(1000)
     }
 
@@ -89,7 +89,7 @@ class VoiceControllerTest {
 
     @Test fun aPauseEndsTheSentenceThenGraceThenSends() {
         listener.hear("move my dentist appointment")
-        clock.advance(1499)
+        clock.advance(2499)
         assertEquals(VoicePhase.LISTENING, phase)
         clock.advance(1)
         assertEquals(VoicePhase.SENDING, phase)
@@ -101,11 +101,40 @@ class VoiceControllerTest {
 
     @Test fun moreWordsRestartThePause() {
         listener.hear("move my")
-        clock.advance(1000)
+        clock.advance(2000)
         listener.hear("move my dentist")
-        clock.advance(1000)
+        clock.advance(2000)
         assertEquals(VoicePhase.LISTENING, phase)
         clock.advance(500)
+        assertEquals(VoicePhase.SENDING, phase)
+    }
+
+    @Test fun aRecognizerThatEndsEarlyDoesNotEndTheSentence() {
+        listener.hear("move my dentist")
+        listener.callbacks!!.onFinal("move my dentist") // the phone's recognizer decided you were done
+        assertEquals(VoicePhase.LISTENING, phase)
+        assertEquals(2, listener.starts) // so we listen on
+        listener.hear("appointment to Thursday")
+        assertEquals("move my dentist appointment to Thursday", c.state.value.transcript)
+        listener.callbacks!!.onFinal("appointment to Thursday")
+        clock.advance(2500)
+        assertEquals(VoicePhase.SENDING, phase)
+        clock.advance(1000)
+        assertEquals(listOf("move my dentist appointment to Thursday"), host.sent)
+    }
+
+    @Test fun anEarlyFinalFollowedByQuietIsSentAfterThePause() {
+        listener.callbacks!!.onFinal("hello there")
+        clock.advance(2499)
+        assertEquals(VoicePhase.LISTENING, phase)
+        clock.advance(1)
+        assertEquals(VoicePhase.SENDING, phase)
+        assertEquals("hello there", c.state.value.transcript)
+    }
+
+    @Test fun anEarlyFinalThenTheRecognizerTimingOutSendsWhatWasHeld() {
+        listener.callbacks!!.onFinal("hello there")
+        listener.callbacks!!.onError(ListenError.NO_SPEECH)
         assertEquals(VoicePhase.SENDING, phase)
     }
 
@@ -118,7 +147,7 @@ class VoiceControllerTest {
 
     @Test fun sendNowDuringGraceSendsAtOnce() {
         listener.hear("hello there")
-        clock.advance(1500)
+        clock.advance(2500)
         c.sendNow()
         assertEquals(listOf("hello there"), host.sent)
         clock.advance(5000)
@@ -127,7 +156,7 @@ class VoiceControllerTest {
 
     @Test fun cancelDuringGraceDiscardsAndListensAgain() {
         listener.hear("oops wrong")
-        clock.advance(1500)
+        clock.advance(2500)
         c.cancel()
         clock.advance(5000)
         assertTrue(host.sent.isEmpty())

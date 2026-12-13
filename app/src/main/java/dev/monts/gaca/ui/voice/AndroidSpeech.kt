@@ -47,6 +47,9 @@ class AndroidSpeechListener(private val context: Context) : SpeechListener {
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // The phone's own recognizer, on the phone, when it has the language downloaded.
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            // Some recognizers honor these; the controller's own pause covers the ones that do not.
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
         r.startListening(intent)
     }

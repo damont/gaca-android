@@ -80,7 +80,7 @@ interface VoiceHost {
 
 data class VoiceConfig(
     /** Quiet after the last word before the sentence counts as finished. */
-    val pauseMs: Long = 1500,
+    val pauseMs: Long = 2500,
     /** The last chance to cancel, once the sentence is finished. */
     val graceMs: Long = 1000,
     /** A listen that ends in silence sooner than this is a failure, not the recognizer's own wait for speech. */
@@ -115,6 +115,8 @@ class VoiceController(
     private var cancelGrace: (() -> Unit)? = null
     private var cancelResume: (() -> Unit)? = null
     private var silentListens = 0
+    /** Words the recognizer already finalized in this sentence: it may end an utterance sooner than our pause does. */
+    private var held = ""
     private var busyRetries = 0
     private var listenedLongEnough = false
     private var cancelWait: (() -> Unit)? = null
@@ -231,6 +233,7 @@ class VoiceController(
         cancelSilence?.invoke()
         interrupted = false
         _state.update { it.copy(phase = VoicePhase.LISTENING, transcript = "", message = null) }
+        held = ""
         listenedLongEnough = false
         cancelRealWait?.invoke()
         cancelRealWait = scheduler.after(config.realWaitMs) { listenedLongEnough = true }
@@ -239,11 +242,28 @@ class VoiceController(
             cancelWait = null
             if (_state.value.phase == VoicePhase.LISTENING && _state.value.transcript.isBlank()) pause("Still there? Tap the mic to talk.")
         }
+        startRecognizer()
+    }
+
+    private fun startRecognizer() {
         listener.start(object : SpeechListener.Callbacks {
             override fun onPartial(text: String) = heardPartial(text)
             override fun onFinal(text: String) = heardFinal(text)
             override fun onError(error: ListenError) = listenFailed(error)
         })
+    }
+
+    private fun join(a: String, b: String) = if (a.isBlank()) b.trim() else if (b.isBlank()) a.trim() else "${a.trim()} ${b.trim()}"
+
+    /** Our own end-of-sentence timer: the same pause on every phone, whatever the recognizer thinks. */
+    private fun armPause() {
+        cancelSilence?.invoke()
+        cancelSilence = scheduler.after(config.pauseMs) {
+            if (_state.value.phase == VoicePhase.LISTENING && _state.value.transcript.isNotBlank()) {
+                stopListening()
+                beginSending(_state.value.transcript.trim())
+            }
+        }
     }
 
     private fun stopWaiting() {
@@ -263,21 +283,24 @@ class VoiceController(
         if (_state.value.phase != VoicePhase.LISTENING) return
         busyRetries = 0
         if (text.isNotBlank()) stopWaiting()
-        _state.update { it.copy(transcript = text) }
-        // Our own end-of-speech timer, so the pause is the same on every phone and recognizer.
-        cancelSilence?.invoke()
-        if (text.isNotBlank()) {
-            cancelSilence = scheduler.after(config.pauseMs) {
-                if (_state.value.phase == VoicePhase.LISTENING) listener.finish()
-            }
-        }
+        val whole = join(held, text)
+        _state.update { it.copy(transcript = whole) }
+        if (whole.isNotBlank()) armPause() else cancelSilence?.invoke()
     }
 
     private fun heardFinal(text: String) {
         if (_state.value.phase != VoicePhase.LISTENING) return
-        cancelSilence?.invoke()
-        val heard = text.trim().ifEmpty { _state.value.transcript.trim() }
-        if (heard.isEmpty()) listenAgainOrPause() else beginSending(heard)
+        val heard = text.trim()
+        if (heard.isEmpty()) {
+            if (held.isNotBlank()) { cancelSilence?.invoke(); beginSending(held.trim()) } else { cancelSilence?.invoke(); listenAgainOrPause() }
+            return
+        }
+        // The recognizer thinks you are done; we give the pause time to run out, and listen on in case you go on.
+        stopWaiting()
+        held = join(held, heard)
+        _state.update { it.copy(transcript = held) }
+        armPause()
+        startRecognizer()
     }
 
     private fun listenFailed(error: ListenError) {
@@ -286,7 +309,7 @@ class VoiceController(
         val partial = _state.value.transcript.trim()
         when (error) {
             ListenError.NO_SPEECH -> if (partial.isNotEmpty()) beginSending(partial) else listenAgainOrPause()
-            ListenError.BUSY -> {
+            ListenError.BUSY -> if (held.isNotBlank()) beginSending(held.trim()) else {
                 busyRetries++
                 if (busyRetries > config.maxBusyRetries) pause("Couldn't hear you. Tap the mic to try again.")
                 else cancelResume = scheduler.after(500L * busyRetries) { if (_state.value.phase == VoicePhase.LISTENING) listen() }
