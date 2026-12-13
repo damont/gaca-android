@@ -269,7 +269,7 @@ fun LiveTurn(member: CrewMember?, fallbackName: String?, tool: String?, startedA
 }
 
 @Composable
-private fun LiveActivityRow(member: CrewMember?, tool: String?, startedAtMillis: Long?) {
+internal fun LiveActivityRow(member: CrewMember?, tool: String?, startedAtMillis: Long?) {
     val ink = member?.let { crewInk(it.color) } ?: TextSecondary
     val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
         initialValue = 0.35f,

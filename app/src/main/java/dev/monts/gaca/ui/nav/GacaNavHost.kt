@@ -99,7 +99,7 @@ private const val ROUTE_JOIN = "join"
 private const val ROUTE_CREW_DETAIL = "crew/{name}"
 private const val ROUTE_DETAIL = "detail/{alertId}"
 private const val ROUTE_NEW_DELEGATION = "new-delegation"
-private const val ROUTE_CHAT_THREAD = "chat-thread/{sessionId}?prefill={prefill}"
+private const val ROUTE_CHAT_THREAD = "chat-thread/{sessionId}?prefill={prefill}&voice={voice}"
 
 /** The three daily destinations — Settings stays a top-corner icon everywhere
  * else, it's not one of these (per BUILD_NEXT.md Slice 4). */
@@ -274,6 +274,7 @@ fun GacaNavHost(
                 ChatHomeScreen(
                     vm,
                     onOpenThread = { sessionId -> navController.navigate("chat-thread/$sessionId") },
+                    onOpenVoiceThread = { sessionId -> navController.navigate("chat-thread/$sessionId?voice=true") },
                     onOpenHistory = { navController.navigate(ROUTE_CHAT_HISTORY) },
                     onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                 )
@@ -396,10 +397,15 @@ fun GacaNavHost(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("voice") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
             ),
         ) { backStackEntry ->
             val sessionId = backStackEntry.arguments?.getString("sessionId").orEmpty()
             val prefill = backStackEntry.arguments?.getString("prefill")
+            val startVoice = backStackEntry.arguments?.getBoolean("voice") ?: false
             val vm = viewModel<ChatThreadViewModel>(
                 factory = viewModelFactory {
                     initializer {
@@ -420,6 +426,7 @@ fun GacaNavHost(
                 onBack = { navController.popBackStack() },
                 onOpenAlert = { alertId -> navController.navigate("detail/$alertId") },
                 onOpenCrew = { name -> navController.navigate("crew/${android.net.Uri.encode(name)}") },
+                startVoice = startVoice,
             )
         }
         composable(

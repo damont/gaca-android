@@ -1,5 +1,6 @@
 package dev.monts.gaca.ui.chatthread
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,14 +39,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,15 +60,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.monts.gaca.data.repo.Alert
 import dev.monts.gaca.data.repo.ConversationMessage
-import dev.monts.gaca.data.repo.remindersByReply
 import dev.monts.gaca.data.repo.CrewMember
 import dev.monts.gaca.data.repo.Severity
-import dev.monts.gaca.push.ActiveChat
 import dev.monts.gaca.data.repo.crewLabel
+import dev.monts.gaca.data.repo.remindersByReply
+import dev.monts.gaca.push.ActiveChat
 import dev.monts.gaca.ui.common.ChatComposer
-import dev.monts.gaca.ui.common.rememberTakePhoto
 import dev.monts.gaca.ui.common.ComposerError
 import dev.monts.gaca.ui.common.CrewAvatar
+import dev.monts.gaca.ui.common.rememberTakePhoto
 import dev.monts.gaca.ui.theme.ChipBackground
 import dev.monts.gaca.ui.theme.HeaderAccent
 import dev.monts.gaca.ui.theme.PageBackground
@@ -74,6 +81,11 @@ import dev.monts.gaca.ui.theme.TextMeta
 import dev.monts.gaca.ui.theme.TextPrimary
 import dev.monts.gaca.ui.theme.TextSecondary
 import dev.monts.gaca.ui.theme.crewSolid
+import dev.monts.gaca.ui.voice.VoiceConfig
+import dev.monts.gaca.ui.voice.VoiceIntroSheet
+import dev.monts.gaca.ui.voice.VoicePanel
+import dev.monts.gaca.ui.voice.VoicePhase
+import dev.monts.gaca.ui.voice.rememberVoiceMode
 import dev.monts.gaca.util.PhotoPrep
 import dev.monts.gaca.util.relativeTime
 import java.time.Duration
@@ -90,6 +102,8 @@ fun ChatThreadScreen(
     onBack: () -> Unit,
     onOpenAlert: (String) -> Unit,
     onOpenCrew: (String) -> Unit = {},
+    /** Opened from Chat home's mic: start the voice conversation as soon as the thread has loaded. */
+    startVoice: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsState()
     val sessionId = state.sessionDetail?.session?.id
@@ -106,6 +120,32 @@ fun ChatThreadScreen(
     val takePhoto = rememberTakePhoto { uri -> viewModel.addPhotos(resolver, listOf(uri)) }
     val member = state.crewMember
 
+    val voice = rememberVoiceMode(
+        onSend = { text -> viewModel.setMessageText(text); viewModel.send() },
+        onEdit = viewModel::setMessageText,
+    )
+    val voiceController = voice.controller
+    var voiceAutoStarted by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(startVoice, state.isLoading) {
+        if (startVoice && !state.isLoading && !voiceAutoStarted) {
+            voiceAutoStarted = true
+            voice.open()
+        }
+    }
+    // The voice conversation follows the run: it reads the reply as it streams in, then listens again.
+    LaunchedEffect(voiceController, state.running, state.liveText, state.sending, state.error) {
+        voiceController?.onThread(state.running, state.liveText, state.sending, state.error)
+    }
+    BackHandler(enabled = voiceController != null) { voiceController?.end() }
+    val view = LocalView.current
+    DisposableEffect(voiceController != null) {
+        view.keepScreenOn = voiceController != null
+        onDispose { view.keepScreenOn = false }
+    }
+    if (voice.showIntro) {
+        VoiceIntroSheet(member?.name ?: state.sessionDetail?.session?.crew ?: "your crew", member?.color, onContinue = voice::introContinue, onDismiss = voice::introDismiss)
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -116,7 +156,10 @@ fun ChatThreadScreen(
     ) {
         ThreadHeader(state, onBack, onOpenCrew)
         state.fromAlert?.let { AlertCard(it) { onOpenAlert(it.id) } }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // While voice mode is on the conversation stays readable above the panel, dimmed until the reply is read aloud.
+        val voicePhase = voiceController?.state?.collectAsState()?.value?.phase
+        val dim = when (voicePhase) { null -> 1f; VoicePhase.SPEAKING -> 0.95f; else -> 0.55f }
+        Box(Modifier.weight(1f).fillMaxWidth().alpha(dim)) {
             ThreadBody(state, viewModel)
         }
         ComposerError(state.error.takeIf { state.sessionDetail != null })
@@ -128,6 +171,22 @@ fun ChatThreadScreen(
                 color = TextMeta,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 16.dp),
+            )
+        } else if (voiceController != null) {
+            val voiceState by voiceController.state.collectAsState()
+            VoicePanel(
+                state = voiceState,
+                member = member,
+                fallbackName = state.sessionDetail?.session?.crew,
+                currentTool = state.currentTool,
+                runStartedAtMillis = state.runStartedAtMillis,
+                graceMs = VoiceConfig().graceMs,
+                onSendNow = voiceController::sendNow,
+                onCancel = voiceController::cancel,
+                onTypeInstead = voiceController::typeInstead,
+                onEnd = voiceController::end,
+                onMic = voiceController::micTapped,
+                onHandsFree = voiceController::setHandsFree,
             )
         } else ChatComposer(
             text = state.messageText,
@@ -142,6 +201,7 @@ fun ChatThreadScreen(
             onRemovePhoto = viewModel::removePhoto,
             onSend = viewModel::send,
             skills = state.skills,
+            onMic = voice::open,
         )
     }
 }

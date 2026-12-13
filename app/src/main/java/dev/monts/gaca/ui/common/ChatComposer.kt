@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,6 +99,8 @@ fun ChatComposer(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
     skills: List<Skill> = emptyList(),
+    /** When set, an empty box shows a mic that starts a voice conversation, where the send button would be. */
+    onMic: (() -> Unit)? = null,
 ) {
     val canSend = (text.isNotBlank() || photos.isNotEmpty()) && !sending && !preparingPhotos
     var skillsOpen by remember { mutableStateOf(false) }
@@ -175,17 +178,20 @@ fun ChatComposer(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     )
                 }
+                val showMic = onMic != null && text.isBlank() && photos.isEmpty() && !preparingPhotos && !sending
                 Box(
                     Modifier
                         .padding(bottom = 2.dp, end = 2.dp)
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(if (canSend || sending) sendColor else BorderColor)
-                        .clickable(enabled = canSend, onClick = onSend),
+                        .background(if (canSend || sending || showMic) sendColor else BorderColor)
+                        .clickable(enabled = canSend || showMic, onClick = if (showMic) onMic!! else onSend),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (sending) {
                         CircularProgressIndicator(color = OnAccent, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else if (showMic) {
+                        Icon(Icons.Filled.Mic, contentDescription = "Talk", tint = OnAccent, modifier = Modifier.size(20.dp))
                     } else {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = OnAccent, modifier = Modifier.size(18.dp))
                     }
