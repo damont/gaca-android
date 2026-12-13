@@ -46,8 +46,11 @@ interface SpeechListener {
     /** Stop listening and deliver what was heard so far through [Callbacks.onFinal]. */
     fun finish()
 
-    /** Stop and forget: no more callbacks. */
+    /** Stop and forget this utterance: no more callbacks for it. */
     fun cancel()
+
+    /** The conversation is over: release the recognizer. */
+    fun destroy()
 }
 
 /** The text-to-speech side: sentences are queued, and [onIdle] fires when the queue has been spoken out. */
@@ -80,10 +83,17 @@ data class VoiceConfig(
     val pauseMs: Long = 1500,
     /** The last chance to cancel, once the sentence is finished. */
     val graceMs: Long = 1000,
-    /** Silent listens in a row before hands-free gives up and waits for a tap. */
-    val maxSilentListens: Int = 2,
+    /** A listen that ends in silence sooner than this is a failure, not the recognizer's own wait for speech. */
+    val realWaitMs: Long = 1500,
+    /** Failures like that in a row before hands-free gives up and waits for a tap. */
+    val maxSilentListens: Int = 4,
+    /** How long the mic keeps waiting for the person to start talking before it pauses (the phone's recognizer
+     * gives up every few seconds; each of those is simply restarted, as if it had been one long wait). */
+    val maxWaitMs: Long = 5 * 60_000,
+    /** Times in a row the recognizer may be busy or drop its connection before giving up. */
+    val maxBusyRetries: Int = 3,
     /** Let the speaker's tail die away before the microphone opens again. */
-    val resumeListenMs: Long = 400,
+    val resumeListenMs: Long = 700,
 )
 
 /**
@@ -105,6 +115,10 @@ class VoiceController(
     private var cancelGrace: (() -> Unit)? = null
     private var cancelResume: (() -> Unit)? = null
     private var silentListens = 0
+    private var busyRetries = 0
+    private var listenedLongEnough = false
+    private var cancelWait: (() -> Unit)? = null
+    private var cancelRealWait: (() -> Unit)? = null
     private var destroyed = false
 
     // The reply being read: how much of the streamed text has been handed to the speaker, and whether the run is over.
@@ -217,11 +231,26 @@ class VoiceController(
         cancelSilence?.invoke()
         interrupted = false
         _state.update { it.copy(phase = VoicePhase.LISTENING, transcript = "", message = null) }
+        listenedLongEnough = false
+        cancelRealWait?.invoke()
+        cancelRealWait = scheduler.after(config.realWaitMs) { listenedLongEnough = true }
+        // One long wait for the person to start talking, however many times the recognizer times out inside it.
+        if (cancelWait == null) cancelWait = scheduler.after(config.maxWaitMs) {
+            cancelWait = null
+            if (_state.value.phase == VoicePhase.LISTENING && _state.value.transcript.isBlank()) pause("Still there? Tap the mic to talk.")
+        }
         listener.start(object : SpeechListener.Callbacks {
             override fun onPartial(text: String) = heardPartial(text)
             override fun onFinal(text: String) = heardFinal(text)
             override fun onError(error: ListenError) = listenFailed(error)
         })
+    }
+
+    private fun stopWaiting() {
+        cancelWait?.invoke()
+        cancelWait = null
+        cancelRealWait?.invoke()
+        cancelRealWait = null
     }
 
     private fun stopListening() {
@@ -232,6 +261,8 @@ class VoiceController(
 
     private fun heardPartial(text: String) {
         if (_state.value.phase != VoicePhase.LISTENING) return
+        busyRetries = 0
+        if (text.isNotBlank()) stopWaiting()
         _state.update { it.copy(transcript = text) }
         // Our own end-of-speech timer, so the pause is the same on every phone and recognizer.
         cancelSilence?.invoke()
@@ -255,7 +286,11 @@ class VoiceController(
         val partial = _state.value.transcript.trim()
         when (error) {
             ListenError.NO_SPEECH -> if (partial.isNotEmpty()) beginSending(partial) else listenAgainOrPause()
-            ListenError.BUSY -> cancelResume = scheduler.after(500) { if (_state.value.phase == VoicePhase.LISTENING) listen() }
+            ListenError.BUSY -> {
+                busyRetries++
+                if (busyRetries > config.maxBusyRetries) pause("Couldn't hear you. Tap the mic to try again.")
+                else cancelResume = scheduler.after(500L * busyRetries) { if (_state.value.phase == VoicePhase.LISTENING) listen() }
+            }
             ListenError.PERMISSION -> pause("Microphone access is turned off for GACA.")
             ListenError.UNAVAILABLE -> pause("Speech recognition isn't available on this phone.")
             ListenError.OTHER -> if (partial.isNotEmpty()) beginSending(partial) else pause("Couldn't hear you. Tap the mic to try again.")
@@ -263,7 +298,8 @@ class VoiceController(
     }
 
     private fun listenAgainOrPause() {
-        silentListens++
+        // The recognizer timing out after a real wait is just the wait going on: listen again, quietly.
+        if (listenedLongEnough) silentListens = 0 else silentListens++
         if (silentListens >= config.maxSilentListens) {
             pause("Didn't catch that. Tap the mic to try again.")
         } else {
@@ -278,6 +314,8 @@ class VoiceController(
     }
 
     private fun commit(text: String) {
+        busyRetries = 0
+        stopWaiting()
         if (_state.value.phase != VoicePhase.LISTENING && _state.value.phase != VoicePhase.SENDING) return
         cancelGrace?.invoke()
         sawRunning = false
@@ -314,16 +352,19 @@ class VoiceController(
     }
 
     private fun pause(message: String?) {
+        stopWaiting()
         stopListening()
         _state.update { it.copy(phase = VoicePhase.PAUSED, message = message) }
     }
 
     private fun shutDown() {
         destroyed = true
+        stopWaiting()
         cancelSilence?.invoke()
         cancelGrace?.invoke()
         cancelResume?.invoke()
         listener.cancel()
+        listener.destroy()
         speaker.stop()
         speaker.onIdle = null
     }

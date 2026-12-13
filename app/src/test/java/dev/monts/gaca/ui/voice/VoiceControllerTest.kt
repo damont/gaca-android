@@ -14,6 +14,8 @@ private class FakeListener : SpeechListener {
     override fun start(callbacks: SpeechListener.Callbacks) { starts++; this.callbacks = callbacks }
     override fun finish() { finishes++; callbacks?.onFinal(lastPartial) }
     override fun cancel() { cancels++; callbacks = null }
+    var destroys = 0
+    override fun destroy() { destroys++; callbacks = null }
     var lastPartial = ""
     fun hear(text: String) { lastPartial = text; callbacks?.onPartial(text) }
 }
@@ -145,16 +147,62 @@ class VoiceControllerTest {
         assertEquals("move my dentist", host.edited)
     }
 
-    @Test fun silenceTwiceInARowPausesHandsFree() {
-        listener.callbacks!!.onError(ListenError.NO_SPEECH)
-        clock.advance(300)
-        assertEquals(VoicePhase.LISTENING, phase)
-        assertEquals(2, listener.starts)
-        listener.callbacks!!.onError(ListenError.NO_SPEECH)
+    @Test fun instantFailuresInARowStillPause() {
+        // A recognizer that gives up at once, repeatedly, is broken, not waiting.
+        repeat(4) { listener.callbacks?.onError(ListenError.NO_SPEECH); clock.advance(300) }
         assertEquals(VoicePhase.PAUSED, phase)
         assertEquals("Didn't catch that. Tap the mic to try again.", c.state.value.message)
         c.micTapped()
         assertEquals(VoicePhase.LISTENING, phase)
+    }
+
+    @Test fun aDroppedRecognizerConnectionIsRetriedNotGivenUpOn() {
+        listener.callbacks!!.onError(ListenError.BUSY)
+        assertEquals(VoicePhase.LISTENING, phase)
+        clock.advance(500)
+        assertEquals(2, listener.starts)
+        listener.hear("hello")
+        assertEquals("hello", c.state.value.transcript)
+    }
+
+    @Test fun keepsRetryingABrokenRecognizerOnlyAFewTimes() {
+        repeat(3) { listener.callbacks!!.onError(ListenError.BUSY); clock.advance(2000) }
+        assertEquals(VoicePhase.LISTENING, phase)
+        listener.callbacks!!.onError(ListenError.BUSY)
+        assertEquals(VoicePhase.PAUSED, phase)
+    }
+
+    @Test fun theRecognizersOwnTimeoutsAreJustTheWaitGoingOn() {
+        // Five-second silent timeouts, over and over: it keeps listening, no pause, no error.
+        repeat(20) { clock.advance(5000); listener.callbacks!!.onError(ListenError.NO_SPEECH); clock.advance(300) }
+        assertEquals(VoicePhase.LISTENING, phase)
+        assertEquals(21, listener.starts)
+        listener.hear("finally, hello")
+        assertEquals("finally, hello", c.state.value.transcript)
+    }
+
+    @Test fun aWaitAfterTheReplyIsJustAsPatient() {
+        sayAndSend("hi")
+        c.onThread(true, "Hello.", false, null)
+        c.onThread(false, "", false, null)
+        speaker.finishSpeaking()
+        clock.advance(700)
+        repeat(10) { clock.advance(5000); listener.callbacks!!.onError(ListenError.NO_SPEECH); clock.advance(300) }
+        assertEquals(VoicePhase.LISTENING, phase)
+    }
+
+    @Test fun veryLongSilenceEventuallyPauses() {
+        while (clock.now < 5 * 60_000 + 10_000 && phase == VoicePhase.LISTENING) {
+            clock.advance(5000); listener.callbacks?.onError(ListenError.NO_SPEECH); clock.advance(300)
+        }
+        assertEquals(VoicePhase.PAUSED, phase)
+        assertEquals("Still there? Tap the mic to talk.", c.state.value.message)
+    }
+
+    @Test fun talkingStopsTheLongWaitClock() {
+        listener.hear("hello")
+        clock.advance(10 * 60_000)
+        assertTrue(phase != VoicePhase.PAUSED)
     }
 
     @Test fun permissionDeniedPauses() {
@@ -177,7 +225,7 @@ class VoiceControllerTest {
         assertEquals(listOf("You have a dentist visit.", "Soccer is at five."), speaker.spoken)
         assertEquals(1, listener.starts)
         speaker.finishSpeaking()
-        clock.advance(400)
+        clock.advance(700)
         assertEquals(VoicePhase.LISTENING, phase)
         assertEquals(2, listener.starts)
     }
@@ -194,7 +242,7 @@ class VoiceControllerTest {
         sayAndSend("do the thing")
         c.onThread(true, "", false, null)
         c.onThread(false, "", false, null)
-        clock.advance(400)
+        clock.advance(700)
         assertEquals(VoicePhase.LISTENING, phase)
     }
 
