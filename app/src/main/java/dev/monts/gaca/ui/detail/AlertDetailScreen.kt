@@ -196,6 +196,14 @@ private fun AlertDetailBody(state: AlertDetailUiState, viewModel: AlertDetailVie
                 color = TextSecondary,
             )
         }
+        // Order: the action (if any), the details, the links, then the chat.
+        if (alert.actions.isNotEmpty()) {
+            ActionsSection(
+                alert, state.busy, viewModel::run,
+                undo = state.suggestedReminder?.let { ActionUndo(state.suggestedReminderUndo, viewModel::undoSuggestedReminder) },
+            )
+        }
+
         if (!alert.body.isNullOrBlank()) {
             Text(alert.body, style = MaterialTheme.typography.bodyLarge, color = TextSecondary)
         }
@@ -208,33 +216,6 @@ private fun AlertDetailBody(state: AlertDetailUiState, viewModel: AlertDetailVie
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 alert.links.forEach { link -> LinkPill(link) { runCatching { uriHandler.openUri(link.url) } } }
             }
-        }
-
-        if (alert.dataRows.isNotEmpty()) {
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(ChipBackground).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                alert.dataRows.forEach { (label, value) ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                        Text(
-                            value,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                            modifier = Modifier.weight(1f, fill = false).padding(start = 12.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        if (alert.actions.isNotEmpty()) {
-            ActionsSection(
-                alert, state.busy, viewModel::run,
-                undo = state.suggestedReminder?.let { ActionUndo(state.suggestedReminderUndo, viewModel::undoSuggestedReminder) },
-            )
         }
 
         ChatEntry(alert, state.openingChat, viewModel::openChat)
